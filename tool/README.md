@@ -1,12 +1,26 @@
-# tool/ —— 常用 Agent 工具集
+# tool/ —— 工具与最小 Agent
 
-给 `minimal_agent` 用的工具库。**每个工具 = 给模型看的 JSON Schema（`TOOLS`）+ 一个普通 Python 函数（`HANDLERS`）**，只用标准库，不依赖框架。
+和 `rag/`、`memory/` 一样，一个文件夹一个学习主题，三个文件 + 一份说明，不引入框架、不拆包。
+
+写法照 **OpenAI function calling 官方文档**的标准三步：
+1. 工具写成普通 Python 函数；
+2. 一个 `TOOLS` 列表写清每个工具的名字、描述、参数（JSON Schema）；
+3. 一个 `{名字: 函数}` 字典分发 `call(name, args)`；循环在 `minimal_agent.py`。
+
+| 文件 | 干什么 |
+|---|---|
+| `tools.py` | 7 个工具 + `TOOLS` 声明 + `HANDLERS` + `call()`；直接运行是对话模式，`--manual` 手动调，`--selftest` 自检 |
+| `minimal_agent.py` | 最小 tool-calling 循环：模型自己决定调谁；`--verbose` 打印每一步调了哪个工具 |
+| `test_tool_select.py` | 工具自动选择测试：默认跑 7 个内置用例，`--interactive` 逐句输入 |
 
 ## 快速开始
 
 ```bash
-python tool/tools.py          # 打印工具清单 + 离线自检（不花网络）
-python tool/tools.py --net    # 额外测 web_search、http_fetch
+python tool/tools.py               # 对话模式：直接说人话，模型自己挑工具（不显示工具清单）
+python tool/tools.py --manual      # 开发者模式：显示工具清单，手动按 工具名+参数 调
+python tool/tools.py --selftest    # 自动自检（含联网 web_search，可加 --offline 跳过）
+python tool/minimal_agent.py       # 模型自动选工具跑内置示例；加 --verbose 看每步调了谁
+python tool/test_tool_select.py    # 7 个用例测试自动选工具
 ```
 
 ## 已实现的 7 个工具
@@ -35,7 +49,7 @@ result = call(name, json.loads(arguments))   # 永远返回字符串，失败也
 
 ## 重点：description 是写给模型看的
 
-模型选不选这个工具、参数填得对不对，靠的全是 `_tool(name, description, properties, required)` 里这几段话：
+模型选不选这个工具、参数填得对不对，靠的全是 `TOOLS` 里的这几段话：
 
 - `description`：说清**做什么 + 什么时候用**（“用于查实时信息、新闻、价格、版本号等知识截止之后的事”），别只写“搜索”。
 - `properties` 每项带 `description` 和格式提示（“只写表达式，不要等号”“相对于 Agent_learning 的路径”）。
@@ -64,12 +78,28 @@ result = call(name, json.loads(arguments))   # 永远返回字符串，失败也
 
 选择原则：**能从本地资料/API 解决的别用浏览器；要动账、发信、删数据的工具必须加确认环节。**
 
-## 再加一个工具（4 步）
+## 再加一个工具（标准 3 步）
 
 1. 写函数：`def translate(text: str, lang: str = "en") -> str: ...`
-2. 在 `TOOLS` 里加 `_tool("translate", "把文本翻译成指定语言……", {"text": {...}, "lang": {...}}, ["text"])`
-3. 加进 `HANDLERS = {..., "translate": translate}`
-4. 在 `_selftest` 里加一行 `call("translate", {...})` 验证
+2. 在 `TOOLS` 里加一条声明：
+   ```python
+   {
+       "type": "function",
+       "function": {
+           "name": "translate",
+           "description": "把文本翻译成指定语言。用户要求翻译时使用。",
+           "parameters": {
+               "type": "object",
+               "properties": {
+                   "text": {"type": "string", "description": "要翻译的文本"},
+                   "lang": {"type": "string", "description": "目标语言代码，默认 en"},
+               },
+               "required": ["text"],
+           },
+       },
+   }
+   ```
+3. 在 `HANDLERS` 里加一行 `"translate": translate`；最后在 `_selftest` 加一行 `call("translate", {...})` 验证。
 
 ## 设计原则
 
