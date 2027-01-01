@@ -20,6 +20,7 @@ import sys
 import urllib.error
 import urllib.request
 from datetime import datetime
+from email.policy import default
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(HERE, "memory.db")
@@ -134,7 +135,7 @@ def insert_memory(conn: sqlite3.Connection, content: str) -> int:
 
 def recall_rows(conn: sqlite3.Connection, question: str, top_k: int = 5) -> list[tuple[float, sqlite3.Row]]:
     """只检索 active=1 的记忆；被覆盖/遗忘的旧记忆不参与召回。"""
-    rows = conn.execute("SELECT * FROM memories WHERE active = 1").fetchall()
+    rows = conn.execute("SELECT * FROM memories WHERE active = 1").fetchall ()
     qvec = embed(question)
     scored = sorted(((cosine(qvec, json.loads(r["embedding"])), r) for r in rows),
                     key=lambda pair: pair[0], reverse=True)
@@ -213,7 +214,7 @@ def run_demo(conn: sqlite3.Connection) -> None:
     conn.commit()
     passed = 0
     checks = [
-        ("你好，我叫小林，现在住在北京，在一家电商公司做后端开发。", None, None),
+        ("你好，我萧炎，现在住在北京，在一家电商公司做后端开发。", None, None),
         (None, "我住在哪个城市？", "北京"),
         ("我上个月从北京搬到了上海。", None, None),
         (None, "我现在住在哪个城市？", "上海"),
@@ -240,7 +241,7 @@ def run_demo(conn: sqlite3.Connection) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description="最小 Agent 记忆系统演示")
     ap.add_argument("--db", default=DB_PATH, help="SQLite 文件路径（默认 memory/memory.db）")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub = ap.add_subparsers(dest="cmd")  # 不写子命令时默认为 demo，直接运行本文件即可
     sub.add_parser("demo", help="跑一遍“记→问→改口→再问”的脚本化演示")
     p_remember = sub.add_parser("remember", help="对系统说一句话，让它决定怎么记")
     p_remember.add_argument("text")
@@ -252,7 +253,7 @@ def main() -> None:
 
     try:
         conn = connect(args.db)
-        if args.cmd == "demo":
+        if args.cmd in (None, "demo"):
             run_demo(conn)
         elif args.cmd == "remember":
             for line in remember(conn, args.text) or ["（没有产生记忆操作）"]:
