@@ -18,7 +18,7 @@ python tool/tools.py --net    # 额外测 web_search、http_fetch
 | `read_file` | 读文本文件 | `path`, `max_chars` | 无 | 路径被锁在 `Agent_learning/` 内，`../` 越界会报错 |
 | `write_file` | 写文本文件 | `path`, `content` | 无 | 会覆盖同名文件；生产环境应改成追加或加确认 |
 | `http_fetch` | 抓网页正文纯文本 | `url`, `max_chars` | 网络 | 去掉 script/style/标签，截断返回 |
-| `web_search` | 联网搜索，返回标题/链接/摘要 | `query`, `top_k` | 网络 | 默认走免 key 的 DuckDuckGo lite；`.env` 配了 `TAVILY_API_KEY` 则改用 Tavily |
+| `web_search` | 联网搜索，返回标题/链接/摘要 | `query`, `top_k` | 网络 + DeepSeek Key | 走 DeepSeek 官方 Search API（`POST /v1/tools/search`），复用 `.env` 里的 `LLM_API_KEY`，约 5 元/千次 |
 | `run_python` | 子进程跑一段 Python | `code`, `timeout` | 无 | 等同给模型执行权，只适合本机学习场景 |
 
 ## 接进模型（4 行）

@@ -181,69 +181,38 @@ def _fmt_results(rows: list[tuple[str, str, str]]) -> str:
     return "\n".join(lines) if lines else "（没有搜到结果）"
 
 
-def _tavily_search(query: str, top_k: int, api_key: str) -> str:
-    """Tavily 搜索 API（需要 key）：HTTP POST 一个 JSON，响应也是 JSON。"""
-    body = json.dumps({"api_key": api_key, "query": query, "max_results": top_k}).encode("utf-8")  # 字符串转字节串
+def _deepseek_search(query: str, top_k: int) -> str:
+    """DeepSeek 官方搜索 API：POST /v1/tools/search，沿用 LLM_API_KEY 的 Bearer 鉴权。"""
+    api_key = os.environ.get("LLM_API_KEY", "").strip()  # 复用对话模型的 key，不用另配
+    if not api_key:
+        raise RuntimeError("没读到 LLM_API_KEY：请确认 Agent_learning/.env 里已填写")
+    base = os.environ.get("LLM_BASE_URL", "https://api.deepseek.com").strip().rstrip("/")
+    if base.endswith("/v1"):  # 允许 .env 里写 .../v1，避免拼出 /v1/v1/tools/search
+        base = base[:-3]
+    count = max(1, min(int(top_k), 50))  # 接口要求 count 在 1~50 之间
+    body = json.dumps({"query": query, "count": count}).encode("utf-8")  # 待发送的 JSON 字节串
     req = urllib.request.Request(
-        "https://api.tavily.com/search",
+        base + "/v1/tools/search",
         data=body,  # 带 body 就会发 POST
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    # 逐条取 title/url/content，摘要只留前 200 字符
-    rows = [(r.get("title", ""), r.get("url", ""), (r.get("content") or "")[:200]) for r in data.get("results", [])]
-    return _fmt_results(rows[:top_k])
-
-
-def _strip_tags(fragment: str) -> str:
-    """去掉一小段 HTML 里的标签并还原转义（结果标题里常带 <b> 高亮）。"""
-    return html.unescape(re.sub(r"(?s)<[^>]+>", "", fragment)).strip()
-
-
-def _ddg_search(query: str, top_k: int) -> str:
-    """免 key 的 DuckDuckGo lite 版；被拦截时提示去配 TAVILY_API_KEY。"""
-    url = "https://lite.duckduckgo.com/lite/?" + urllib.parse.urlencode({"q": query})  # 把 query 做 URL 编码
-    headers = {  # 模拟浏览器，否则 lite 版会返回反爬页
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/126.0 Safari/537.36",
-        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-    }
     try:
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            page = resp.read().decode("utf-8", "replace")
-    except Exception as exc:  # 网络不通/被墙/超时都归到这里
-        raise RuntimeError(
-            f"DuckDuckGo 访问失败（{exc}）；可在 Agent_learning/.env 配置 TAVILY_API_KEY 后改用 Tavily"
-        ) from exc  # from exc 保留原始异常链，方便排查
-    # 搜索结果每条是 <a ... class='result-link' ...>标题</a>；先整段捞出 <a> 再单独找 href
-    anchors = re.findall(r'<a\b([^>]*class=[\'"]result-link[\'"][^>]*)>(.*?)</a>', page, re.S)
-    # 摘要各自在 <td class='result-snippet'>...</td> 里，和 anchors 按顺序一一对应
-    snippets = re.findall(r'<td[^>]*class=[\'"]result-snippet[\'"][^>]*>(.*?)</td>', page, re.S)
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:  # 401 key 失效 / 402 余额不足 / 429 限流 等
+        detail = exc.read().decode("utf-8", "replace")[:200]
+        raise RuntimeError(f"DeepSeek 搜索接口返回 HTTP {exc.code}：{detail}") from exc
     rows = []
-    for i, (attrs, title) in enumerate(anchors[:top_k]):
-        href = re.search(r'href=[\'"]([^\'"]+)', attrs)  # 从属性串里抠出 href
-        if not href:
-            continue
-        href = html.unescape(href.group(1))
-        # DDG 的结果链接是跳转链 //duckduckgo.com/l/?uddg=<真实地址的URL编码>
-        # parse_qs 解开查询串，取出 uddg；没有 uddg 说明是直链，补上 https: 即可
-        uddg = urllib.parse.parse_qs(urllib.parse.urlparse(href).query).get("uddg")
-        target = uddg[0] if uddg else ("https:" + href if href.startswith("//") else href)
-        snippet = _strip_tags(snippets[i]) if i < len(snippets) else ""  # 没有摘要就留空
-        rows.append((_strip_tags(title), target, snippet[:200]))
-    if not rows:  # 页面拿到了但解析不出结果，通常是反爬验证页
-        raise RuntimeError("DuckDuckGo 返回页面里没有解析到结果（可能被反爬拦截）")
+    for r in data.get("results", [])[:count]:
+        # summary 是给模型读的长摘要（几百字），没有就退回 snippet；压成一行并截到 200 字
+        snippet = (r.get("summary") or r.get("snippet") or "").replace("\n", " ")
+        rows.append((r.get("title", ""), r.get("url", ""), snippet[:200]))
     return _fmt_results(rows)
 
 
 def web_search(query: str, top_k: int = 5) -> str:
-    """搜索引擎：配了 TAVILY_API_KEY 走 Tavily，否则退回 DuckDuckGo。"""
-    key = os.environ.get("TAVILY_API_KEY", "").strip()
-    if key:  # 有 key 用正式 API，结果更稳
-        return _tavily_search(query, top_k, key)
-    return _ddg_search(query, top_k)  # 没 key 走免 key 的网页版
+    """联网搜索：走 DeepSeek 官方 Search API（复用 LLM_API_KEY，约 5 元/千次）。"""
+    return _deepseek_search(query, top_k)
 
 
 # ---------------- 跑代码 ----------------
